@@ -140,9 +140,16 @@ class SamplingBatchInfo:
                 )
                 for processor_str, true_indices in processor_dict.items()
             }
-            custom_params = [r.sampling_params.custom_params for r in reqs]
         else:
             merged_custom_logit_processor = None
+
+        # custom_params is populated independently of custom_logit_processor so
+        # downstream consumers that only see a ModelWorkerBatch (e.g. spec V2's
+        # verify path) can still read per-request overrides like
+        # fixed_spec_tokens.
+        if any(r.sampling_params.custom_params is not None for r in reqs):
+            custom_params = [r.sampling_params.custom_params for r in reqs]
+        else:
             custom_params = None
 
         # Each penalizers will do nothing if they evaluate themselves as not required by looking at

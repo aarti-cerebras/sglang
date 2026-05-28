@@ -17,14 +17,44 @@
         }
     },
     "forwardPorts": [],
+    // "runArgs": [
+    //     "--gpus",
+    //     "all"
+    // ],
+    // "runArgs": [
+    //     "--name=sglang-dev-aarti-a10",  
+    //     "--net=host",
+    //     "--ipc=host",
+    //     "--device=/dev/nvidia0",
+    //     "--device=/dev/nvidia1",
+    //     "--device=/dev/nvidia2",
+    //     "--device=/dev/nvidia3",
+    //     "--device=/dev/nvidia4",
+    //     "--device=/dev/nvidia5",
+    //     "--device=/dev/nvidia6",
+    //     "--device=/dev/nvidia7"
+    // ],
+
     "runArgs": [
-        "--gpus",
-        "all"
+        "--name=sglang-dev-aarti-h100",  
+        "--net=host",
+        "--ipc=host",
+        "--gpus", "\"device=0,1,2,3,4,5,6,7\"",
+        "--shm-size=16g"
     ],
+    "containerEnv": {
+    // "LD_LIBRARY_PATH": "/usr/lib64:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
+},
+
     // The two lines below ensures that your local changes in the sglang
     // repo is automatically synced to the sglang pip package installed
     // in the dev docker container. You can remove / comment out these
     // two lines if you prefer to sync code changes manually.
     "workspaceMount": "source=${localWorkspaceFolder},target=/sgl-workspace/sglang,type=bind",
-    "workspaceFolder": "/sgl-workspace/sglang"
+    "workspaceFolder": "/sgl-workspace/sglang",
+    "mounts": [
+      "source=/cb/ml-eng,target=/cb/ml-eng,type=bind,consistency=cached",
+      "source=/cb/home/aarti/.ssh,target=/root/.ssh,type=bind,consistency=cached"
+
+    ],
 }

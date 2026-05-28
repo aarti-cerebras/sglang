@@ -519,7 +519,8 @@ void verify_tree_greedy(
     at::Tensor retrive_index,
     at::Tensor retrive_next_token,
     at::Tensor retrive_next_sibling,
-    at::Tensor target_predict);
+    at::Tensor target_predict,
+    c10::optional<at::Tensor> fixed_spec_tokens = c10::nullopt);
 
 void reconstruct_indices_from_tree_mask(
     at::Tensor tree_mask,

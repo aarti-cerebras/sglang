@@ -1,3 +1,5 @@
+from typing import Optional
+
 import torch
 
 
@@ -44,7 +46,24 @@ def verify_tree_greedy(
     retrive_next_token: torch.Tensor,
     retrive_next_sibling: torch.Tensor,
     target_predict: torch.Tensor,
+    fixed_spec_tokens: Optional[torch.Tensor] = None,
 ) -> None:
+    """Greedy verification kernel for speculative decoding.
+
+    Standard verification: accept a draft token iff it matches the target
+    model's argmax at that position; stop on first mismatch; append a bonus.
+
+    Optional per-request override via ``fixed_spec_tokens`` (int32 tensor of
+    shape ``(batch_size,)``). For each request, the value K controls behavior:
+
+    * ``K == -1``: no override, reproduces standard verification bit-for-bit.
+    * ``0 <= K < num_draft_tokens``: force-accept the first K draft tokens
+      (emit the draft token ids), reject any draft beyond K, and still append
+      the target model's argmax bonus at position K.
+
+    Constraints when K >= 0 (caller-enforced): greedy sampling only, chain
+    mode only (``topk == 1``).
+    """
     torch.ops.sgl_kernel.verify_tree_greedy.default(
         predicts,
         accept_index,
@@ -54,6 +73,7 @@ def verify_tree_greedy(
         retrive_next_token,
         retrive_next_sibling,
         target_predict,
+        fixed_spec_tokens,
     )
 
 

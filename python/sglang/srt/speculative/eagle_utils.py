@@ -168,7 +168,19 @@ def verify_tree_greedy_func(
     retrive_next_sibling: torch.Tensor,
     target_predict: torch.Tensor,
     topk: int = -1,
+    fixed_spec_tokens: Optional[torch.Tensor] = None,
 ):
+    """Dispatch the greedy verification kernel.
+
+    ``fixed_spec_tokens`` is an optional per-request int32 tensor of shape
+    ``(batch_size,)``. For each request, K = -1 means "no override" and
+    reproduces standard greedy verification; 0 <= K < num_draft_tokens means
+    force-accept the first K draft tokens (emit draft ids) and reject the
+    rest, while still appending the target bonus at position K. The caller is
+    responsible for ensuring greedy + chain mode (topk == 1) when K >= 0.
+
+    The NPU backend does not implement this override yet.
+    """
     if _is_cuda or _is_hip:
         from sgl_kernel import verify_tree_greedy
 
@@ -181,9 +193,14 @@ def verify_tree_greedy_func(
             retrive_next_token=retrive_next_token,
             retrive_next_sibling=retrive_next_sibling,
             target_predict=target_predict,
+            fixed_spec_tokens=fixed_spec_tokens,
         )
 
     elif _is_npu:
+        if fixed_spec_tokens is not None:
+            raise NotImplementedError(
+                "fixed_spec_tokens override is not supported on the NPU backend."
+            )
         from sgl_kernel_npu.sample.verify_tree_greedy import verify_tree_greedy
 
         verify_tree_greedy(

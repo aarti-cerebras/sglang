@@ -268,6 +268,23 @@ void build_tree_kernel_efficient(
   }
 }
 
+// Greedy verification of speculative-decoded draft tokens.
+//
+// Standard behavior (fixed_spec_tokens == nullptr, or K == -1 for a given request):
+//   Accept a draft token iff draft_token_id == target argmax; stop on the first
+//   mismatch; append target argmax as the bonus.
+//
+// Force-accept behavior (per request, when K >= 0):
+//   Unconditionally accept the first K draft tokens (writing the draft token ids
+//   into `predicts`); reject any draft beyond K; still append the target model's
+//   argmax bonus at position K. K = -1 is the "no override" sentinel and
+//   reproduces the standard behavior bit-for-bit.
+//
+// Requirements when K >= 0 for a given request (enforced by the Python caller):
+//   * is_all_greedy == True
+//   * topk == 1 / chain mode (tree mode would force-accept only the first sibling
+//     at each level, which is well-defined but not the intended semantics here)
+//   * 0 <= K < num_draft_tokens
 template <typename IdType, typename IdType2>
 __global__ void VerifyTreeGreedy(
     IdType* predicts,
@@ -278,10 +295,16 @@ __global__ void VerifyTreeGreedy(
     IdType2* retrive_next_token,
     IdType2* retrive_next_sibling,
     IdType2* target_predict,
+    const int32_t* fixed_spec_tokens,  // per-request K (size batch_size), or nullptr
     uint32_t batch_size,
     uint32_t num_speculative_tokens,
     uint32_t num_draft_tokens) {
   uint32_t bx = blockIdx.x;
+
+  // K = -1 means "no override"; non-negative K means force-accept first K draft
+  // tokens and reject anything beyond K. Signed type is required because the
+  // loop index j is uint32_t — see comparison casts below.
+  const int32_t K = fixed_spec_tokens ? fixed_spec_tokens[bx] : -1;
 
   IdType2 last_accepted_retrive_idx = retrive_index[bx * num_draft_tokens];
   accept_index[bx * num_speculative_tokens] = last_accepted_retrive_idx;
@@ -289,15 +312,26 @@ __global__ void VerifyTreeGreedy(
   IdType2 cur_index = 0;
 
   for (uint32_t j = 1; j < num_speculative_tokens; ++j) {
+    // Reject anything past K. The signed cast is critical: if K stayed unsigned,
+    // the K = -1 sentinel would wrap to UINT32_MAX and every request would be
+    // force-accepted.
+    if (K >= 0 && static_cast<int32_t>(j) > K) break;
+
     cur_index = retrive_next_token[bx * num_draft_tokens + cur_index];
     while (cur_index != -1) {
       IdType2 draft_index = retrive_index[bx * num_draft_tokens + cur_index];
       IdType2 draft_token_id = candidates[bx * num_draft_tokens + cur_index];
       IdType2 target_token_id = target_predict[last_accepted_retrive_idx];
 
-      if (draft_token_id == target_token_id) {
-        // accept token
-        predicts[last_accepted_retrive_idx] = target_token_id;
+      // Force-accept this position if within the user-specified prefix.
+      const bool force = (K >= 0) && (static_cast<int32_t>(j) <= K);
+
+      if (draft_token_id == target_token_id || force) {
+        // When forced, emit the draft token id (not target argmax) so the user
+        // gets the draft model's output. The post-loop write below still
+        // overwrites predicts at the final position for the bonus slot, so the
+        // bonus is unaffected.
+        predicts[last_accepted_retrive_idx] = force ? draft_token_id : target_token_id;
         ++num_accepted_tokens;
         accept_index[bx * num_speculative_tokens + num_accepted_tokens] = draft_index;
         last_accepted_retrive_idx = draft_index;
@@ -320,6 +354,10 @@ __global__ void VerifyTreeGreedy(
 // retrive_next_token: [bs, num_draft_tokens]
 // retrive_next_sibling: [bs, num_draft_tokens]
 // target_predict: [bs, num_draft_tokens]
+// fixed_spec_tokens (optional): [bs] int32 — per-request K override.
+//   K = -1 means "no override"; 0 <= K < num_draft_tokens force-accepts the
+//   first K draft tokens and rejects the rest. See VerifyTreeGreedy kernel
+//   docstring above for full semantics.
 void verify_tree_greedy(
     at::Tensor predicts,
     at::Tensor accept_index,
@@ -328,7 +366,8 @@ void verify_tree_greedy(
     at::Tensor retrive_index,
     at::Tensor retrive_next_token,
     at::Tensor retrive_next_sibling,
-    at::Tensor target_predict) {
+    at::Tensor target_predict,
+    c10::optional<at::Tensor> fixed_spec_tokens) {
   CHECK_INPUT(candidates);
   CHECK_INPUT(retrive_index);
   CHECK_INPUT(retrive_next_token);
@@ -388,6 +427,25 @@ void verify_tree_greedy(
     throw std::runtime_error("Expected 'target_predict' to be of type long (torch.int64).");
   }
 
+  const int32_t* fixed_spec_tokens_ptr = nullptr;
+  if (fixed_spec_tokens.has_value()) {
+    const at::Tensor& t = fixed_spec_tokens.value();
+    CHECK_INPUT(t);
+    CHECK_EQ(t.device(), device);
+    CHECK_DIM(1, t);
+    TORCH_CHECK(
+        static_cast<unsigned int>(t.size(0)) == batch_size,
+        "fixed_spec_tokens size mismatch: expected ",
+        batch_size,
+        ", got ",
+        t.size(0));
+    TORCH_CHECK(
+        t.scalar_type() == at::kInt,
+        "fixed_spec_tokens must be int32 (torch.int32), got ",
+        t.scalar_type());
+    fixed_spec_tokens_ptr = static_cast<const int32_t*>(t.data_ptr());
+  }
+
   cudaStream_t stream = at::cuda::getCurrentCUDAStream();
   dim3 grid(batch_size);
   dim3 block(1);
@@ -401,6 +459,7 @@ void verify_tree_greedy(
       static_cast<int64_t*>(retrive_next_token.data_ptr()),
       static_cast<int64_t*>(retrive_next_sibling.data_ptr()),
       static_cast<int64_t*>(target_predict.data_ptr()),
+      fixed_spec_tokens_ptr,
       batch_size,
       num_spec_step,
       num_draft_tokens);

@@ -32,6 +32,7 @@ from sglang.srt.speculative.spec_utils import (
     TREE_SPEC_KERNEL_AVAILABLE,
     align_evict_mask_to_page_size,
     assign_req_to_token_pool_func,
+    build_fixed_spec_tokens_tensor,
     create_accept_length_filter,
     create_extend_after_decode_spec_info,
     filter_finished_cache_loc_kernel,
@@ -310,6 +311,14 @@ class EagleVerifyInput(SpecInput, EagleVerifyInputV2Mixin):
         if is_all_greedy or not TREE_SPEC_KERNEL_AVAILABLE:
             target_predict = torch.argmax(logits_output.next_token_logits, dim=-1)
             target_predict = target_predict.reshape(bs, self.draft_token_num)
+            fixed_spec_tokens_tensor = build_fixed_spec_tokens_tensor(
+                sampling_info=sampling_info,
+                bs=bs,
+                is_all_greedy=is_all_greedy,
+                topk=self.topk,
+                num_draft_tokens=self.draft_token_num,
+                device=batch.device,
+            )
             predict, accept_index, accept_length = verify_tree_greedy_func(
                 predicts=predict,  # mutable
                 accept_index=accept_index,  # mutable
@@ -320,6 +329,7 @@ class EagleVerifyInput(SpecInput, EagleVerifyInputV2Mixin):
                 retrive_next_sibling=self.retrive_next_sibling,
                 target_predict=target_predict,
                 topk=self.topk,
+                fixed_spec_tokens=fixed_spec_tokens_tensor,
             )
 
         else:

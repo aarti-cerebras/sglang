@@ -567,6 +567,99 @@ def generate_simulated_accept_index(
     return sim_accept_index
 
 
+# Keys we have already warned about, to avoid log spam from a hot path.
+_FIXED_SPEC_TOKENS_WARNED = set()
+
+
+def _warn_fixed_spec_tokens_once(key, message: str) -> None:
+    if key in _FIXED_SPEC_TOKENS_WARNED:
+        return
+    _FIXED_SPEC_TOKENS_WARNED.add(key)
+    logger.warning(message)
+
+
+def build_fixed_spec_tokens_tensor(
+    sampling_info,
+    bs: int,
+    is_all_greedy: bool,
+    topk: int,
+    num_draft_tokens: int,
+    device: torch.device,
+) -> Optional[torch.Tensor]:
+    """Build a per-request int32 tensor of K values for the ``fixed_spec_tokens``
+    override consumed by the greedy verifier kernel.
+
+    Each request's K is read from ``sampling_params.custom_params["fixed_spec_tokens"]``
+    via ``sampling_info.custom_params`` (the per-batch list). The returned
+    tensor has shape ``(bs,)`` and dtype int32, with -1 in slots that have no
+    override and the validated K elsewhere. Returns ``None`` when no request in
+    the batch has the override set (so callers can skip the kernel arg
+    entirely and stay on the original code path).
+
+    Validation policy: never raises on bad user input. A bad K, an override
+    outside greedy/chain mode, or any other unsupported configuration falls
+    back to -1 with a one-time warning, so a single misformatted curl can
+    never crash a long-running serving job.
+
+    K falls back to -1 for any of:
+      * ``is_all_greedy`` is False — only defined for greedy.
+      * ``topk != 1`` — only chain mode is supported.
+      * K is not an int (bool rejected explicitly).
+      * K is not in ``[0, num_draft_tokens)``.
+    """
+    custom_params = getattr(sampling_info, "custom_params", None)
+    if not custom_params:
+        return None
+
+    k_list: List[int] = [-1] * bs
+    any_override = False
+
+    for i in range(bs):
+        cp = custom_params[i] if i < len(custom_params) else None
+        if not cp or "fixed_spec_tokens" not in cp:
+            continue
+
+        raw = cp["fixed_spec_tokens"]
+        # Reject bools explicitly: in Python `isinstance(True, int)` is True.
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            _warn_fixed_spec_tokens_once(
+                ("type", type(raw).__name__),
+                f"fixed_spec_tokens must be an int, got {type(raw).__name__}; "
+                "ignoring override for this request.",
+            )
+            continue
+        if not (0 <= raw < num_draft_tokens):
+            _warn_fixed_spec_tokens_once(
+                ("range", raw, num_draft_tokens),
+                f"fixed_spec_tokens={raw} is out of range "
+                f"[0, {num_draft_tokens}); ignoring override.",
+            )
+            continue
+
+        k_list[i] = raw
+        any_override = True
+
+    if not any_override:
+        return None
+
+    if not is_all_greedy:
+        _warn_fixed_spec_tokens_once(
+            ("not_greedy",),
+            "fixed_spec_tokens override is only supported in greedy mode "
+            "(temperature == 0); ignoring for this batch.",
+        )
+        return None
+    if topk != 1:
+        _warn_fixed_spec_tokens_once(
+            ("not_chain", topk),
+            f"fixed_spec_tokens override is only supported in chain mode "
+            f"(speculative_eagle_topk == 1), got topk={topk}; ignoring.",
+        )
+        return None
+
+    return torch.tensor(k_list, dtype=torch.int32, device=device)
+
+
 def traverse_tree(
     retrieve_next_token: torch.Tensor,
     retrieve_next_sibling: torch.Tensor,

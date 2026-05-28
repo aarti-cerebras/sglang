@@ -27,6 +27,7 @@ from sglang.srt.server_args import get_global_server_args
 from sglang.srt.speculative.eagle_utils import verify_tree_greedy_func
 from sglang.srt.speculative.spec_utils import (
     SIMULATE_ACC_LEN,
+    build_fixed_spec_tokens_tensor,
     generate_simulated_accept_index,
 )
 from sglang.srt.utils.common import is_cuda, is_hip, is_npu, next_power_of_2
@@ -300,6 +301,14 @@ class EagleVerifyInputV2Mixin:
         if sampling_info.is_all_greedy or _is_npu:
             target_predict = torch.argmax(next_token_logits, dim=-1)
             target_predict = target_predict.reshape(bs, self.draft_token_num)
+            fixed_spec_tokens_tensor = build_fixed_spec_tokens_tensor(
+                sampling_info=sampling_info,
+                bs=bs,
+                is_all_greedy=sampling_info.is_all_greedy,
+                topk=self.topk,
+                num_draft_tokens=self.draft_token_num,
+                device=device,
+            )
             predict, accept_index, accept_length = verify_tree_greedy_func(
                 predicts=predict,  # mutable
                 accept_index=accept_index,  # mutable
@@ -310,6 +319,7 @@ class EagleVerifyInputV2Mixin:
                 retrive_next_sibling=self.retrive_next_sibling,
                 target_predict=target_predict,
                 topk=self.topk,
+                fixed_spec_tokens=fixed_spec_tokens_tensor,
             )
         else:
             # Apply temperature and get target probs
